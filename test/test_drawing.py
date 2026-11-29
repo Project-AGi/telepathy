@@ -811,3 +811,28 @@ def test_refinement_geometry_keeps_existing_layers_and_applies_edits(tmp_path):
     state = json.loads(context.split('\nVisual refinement')[0])
     assert [obj['id'] for obj in state['objects']] == ['kept']
     assert state['objects'][0]['x'] == 50
+
+
+def test_drawing_stream_error_reports_failure_after_preserving_completed_actions(monkeypatch):
+    from time import perf_counter
+
+    node = TelepathyReceptor.__new__(TelepathyReceptor)
+    node._base_url = 'http://llm.test/v1'
+    node._model = 'test'
+    node._api_key = ''
+    node._draw_timeout = 10
+    node._publish = Mock()
+    result = {'actions': [{'kind': 'ellipse', 'id': 'shape', 'x': 10, 'y': 10,
+                           'width': 20, 'height': 20, 'fill': True, 'fill_color': '#cc2222'}]}
+    stream = Mock(is_error=False)
+    stream.iter_lines.return_value = [
+        'data: ' + json.dumps({'choices': [{'delta': {'content': json.dumps(result)}}]}),
+        'data: ' + json.dumps({'error': {'message': 'Model stopped'}}),
+        'data: [DONE]',
+    ]
+    monkeypatch.setattr('telepathy_receptor.node.httpx.stream', lambda *a, **k: nullcontext(stream))
+    prepared = []
+    with pytest.raises(ValueError, match='Model stopped'):
+        node._drawing_pass([], 'drawing-1', prepared, perf_counter() + 10, 16)
+    assert len(prepared) == 1
+    assert prepared[0]['id'] == 'shape'

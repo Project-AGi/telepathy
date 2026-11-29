@@ -611,6 +611,12 @@ class TelepathyReceptor(Node):
                         chunk = json.loads(payload)
                     except json.JSONDecodeError:
                         continue
+                    if not isinstance(chunk, dict):
+                        raise ValueError("Invalid drawing stream event")
+                    if chunk.get("error"):
+                        error = chunk["error"]
+                        detail = error.get("message", str(error)) if isinstance(error, dict) else str(error)
+                        raise ValueError(f"Drawing stream error: {detail}")
                     for choice in chunk.get("choices", []):
                         finish_reason = choice.get("finish_reason") or finish_reason
                         delta = choice.get("delta", {})
