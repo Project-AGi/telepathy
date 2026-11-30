@@ -50,3 +50,14 @@ def test_user_profile_renders_shared_companion_name(tmp_path, monkeypatch):
     monkeypatch.setattr(identity, 'load_identity', lambda: {'name': 'AIVA'})
 
     assert identity.render_user_profile(profile) == 'Relationship to AIVA: creator.'
+
+
+def test_source_identity_uses_aiva_name(monkeypatch):
+    """The source persona must not reintroduce the previous companion name."""
+    from pathlib import Path
+    source = Path(__file__).resolve().parents[1] / 'persona' / 'identity.yaml'
+    monkeypatch.setattr(identity, 'identity_file', lambda: source)
+    configured = identity.load_identity()
+    assert configured['name'] == 'AIVA'
+    assert 'Grace' not in configured['bio']
+    assert 'Grace' not in configured['relationship']
