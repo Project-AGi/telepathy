@@ -111,6 +111,10 @@ class TelepathyReceptor(Node):
             "draw_model",
             os.getenv("AIVA_DRAW_MODEL", "swift15-qwen3.8-27b"),
         )
+        self.declare_parameter(
+            "draw_base_url",
+            os.getenv("AIVA_DRAW_BASE_URL", ""),
+        )
         self.declare_parameter("system_prompt", _load_soul())
         self.declare_parameter("agi_home", os.getenv("AGI_HOME", "~/.agi"))
         default_memory_path = (
@@ -122,6 +126,7 @@ class TelepathyReceptor(Node):
         self._base_url = str(self.get_parameter("llm_base_url").value).rstrip("/")
         self._model = str(self.get_parameter("llm_model").value)
         self._draw_model = str(self.get_parameter("draw_model").value)
+        self._draw_base_url = str(self.get_parameter("draw_base_url").value).rstrip("/") or self._base_url
         self._draw_max_tokens = max(1, int(os.getenv("AIVA_DRAW_MAX_TOKENS", "6144")))
         self._system_prompt = str(self.get_parameter("system_prompt").value)
         profile_path = user_profile_file(str(self.get_parameter("agi_home").value))
@@ -585,7 +590,7 @@ class TelepathyReceptor(Node):
                        "reasoning_effort": os.getenv("AIVA_DRAW_REASONING_EFFORT", "medium"),
                        "max_tokens": getattr(self, '_draw_max_tokens', 6144), "stream": True}
             arguments, function_name, response_text, finish_reason = "", "", "", None
-            with httpx.stream("POST", f"{self._base_url}/chat/completions", json=request,
+            with httpx.stream("POST", f"{getattr(self, '_draw_base_url', None) or self._base_url}/chat/completions", json=request,
                               headers=headers, timeout=httpx.Timeout(connect=10, read=min(self._draw_timeout, max(1, deadline - perf_counter())), write=30, pool=10)) as response:
                 if response.is_error:
                     detail = response.read().decode("utf-8", errors="replace").strip().replace("\n", " ")[:1200]
