@@ -170,6 +170,32 @@ def test_model_drawing_tool_is_validated_and_published(tmp_path, monkeypatch):
     assert not any(call.args[0]['type'] == 'canvas_actions' for call in node._publish.call_args_list)
 
 
+def test_draw_requests_honor_configured_draw_endpoint(tmp_path, monkeypatch):
+    """Draw POSTs go to AIVA_DRAW_BASE_URL when set, else fall back to the chat endpoint."""
+    node = TelepathyReceptor.__new__(TelepathyReceptor)
+    node._base_url = 'http://llm.test/v1'
+    node._model = 'test'
+    node._draw_model = 'inkling-gsq-iq3s'
+    node._system_prompt = 'You are AIVA.'
+    node._api_key = ''
+    node._draw_timeout = 600
+    node._memory = AivaMemory(str(tmp_path / 'memory.sqlite'))
+    node._memory.add_exchange('Hi.', 'Hello!')
+    node._publish = Mock()
+    node.get_logger = Mock(return_value=Mock())
+    response = Mock(is_error=False)
+    response.json.return_value = {'choices': [{'message': {
+        'content': json.dumps({'actions': [{'kind': 'text', 'text': 'Hi!', 'x': 20, 'y': 30}],
+                               'response': 'Hi there!', 'more': False})
+    }}]}
+    request = _mock_stream(monkeypatch, response)
+    node._draw('Write hi', 'draw-base-default', {'objects': []})
+    assert request.call_args.args[1] == 'http://llm.test/v1/chat/completions'
+    node._draw_base_url = 'http://strata.test:8081/v1'
+    node._draw('Write hi again', 'draw-base-custom', {'objects': []})
+    assert request.call_args.args[1] == 'http://strata.test:8081/v1/chat/completions'
+
+
 def test_canvas_request_routes_to_drawing_worker():
     node = TelepathyReceptor.__new__(TelepathyReceptor)
     node._pool = Mock()
