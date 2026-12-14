@@ -103,6 +103,24 @@ def test_model_curve_with_invalid_control_point_count_falls_back_to_smooth_path(
     assert len(repaired[0]['points']) == 5
 
 
+def test_later_batches_continue_ids_instead_of_reissuing_canvas_ids():
+    first = validate_actions([{'kind': 'ellipse', 'x': 10, 'y': 10, 'width': 40, 'height': 40}])
+    assert [action['id'] for action in first] == ['obj-1']
+    second = validate_actions(
+        [{'kind': 'rectangle', 'x': 60, 'y': 60, 'width': 40, 'height': 40}],
+        existing_ids=[action['id'] for action in first])
+    assert [action['id'] for action in second] == ['obj-2']
+    # A model reusing a taken id still ends up with unique objects.
+    reused = validate_actions(
+        [{'kind': 'ellipse', 'id': 'obj-1', 'x': 1, 'y': 1, 'width': 5, 'height': 5}],
+        existing_ids=['obj-1', 'obj-2'])
+    assert [action['id'] for action in reused] == ['obj-3']
+    repaired = repair_model_actions(
+        [{'kind': 'ellipse', 'x': '10', 'y': '10', 'width': '20', 'height': '20', 'stroke': 'true'}],
+        existing_ids=['obj-1'])
+    assert [action['id'] for action in repaired] == ['obj-2']
+
+
 def test_model_drawing_tool_is_validated_and_published(tmp_path, monkeypatch):
     node = TelepathyReceptor.__new__(TelepathyReceptor)
     node._base_url = 'http://llm.test/v1'
@@ -168,6 +186,32 @@ def test_model_drawing_tool_is_validated_and_published(tmp_path, monkeypatch):
     node._draw('bad reply', 'draw-2', {'objects': []})
     assert node._publish.call_args.args[0]['type'] == 'canvas_error'
     assert not any(call.args[0]['type'] == 'canvas_actions' for call in node._publish.call_args_list)
+
+
+def test_second_drawing_request_does_not_collide_with_canvas_object_ids(tmp_path, monkeypatch):
+    node = TelepathyReceptor.__new__(TelepathyReceptor)
+    node._base_url = 'http://llm.test/v1'
+    node._model = 'test'
+    node._draw_model = 'test'
+    node._system_prompt = 'You are AIVA.'
+    node._api_key = ''
+    node._draw_timeout = 600
+    node._memory = AivaMemory(str(tmp_path / 'memory.sqlite'))
+    node._publish = Mock()
+    node.get_logger = Mock(return_value=Mock())
+    response = Mock()
+    response.is_error = False
+    response.json.return_value = {'choices': [{'message': {
+        'content': json.dumps({'actions': [{'kind': 'ellipse', 'x': 500, 'y': 400,
+                                            'width': 60, 'height': 60}],
+                               'response': 'A new moon.', 'more': False})
+    }}]}
+    _mock_stream(monkeypatch, response)
+    node._draw('Add a moon', 'draw-2', {'objects': [
+        {'kind': 'rectangle', 'id': 'obj-1', 'x': 0, 'y': 0, 'width': 1000, 'height': 650}]})
+    published = [action for call in node._publish.call_args_list
+                 for action in call.args[0].get('actions', [])]
+    assert [action['id'] for action in published] == ['obj-2']
 
 
 def test_draw_requests_honor_configured_draw_endpoint(tmp_path, monkeypatch):
@@ -440,6 +484,34 @@ def test_truncation_continues_from_complete_objects_without_duplicates(tmp_path,
     assert request.call_args_list[1].kwargs['json']['response_format']['json_schema']['schema']['properties']['actions']['maxItems'] == 10
     assert events[-1] == {'type': 'canvas_done', 'identifier': 'garden', 'partial': False}
     assert 'Prepared 5 canvas actions' in node._memory.recent()[-1]['content']
+
+
+def test_uploaded_reference_is_used_without_generating_a_study(tmp_path, monkeypatch):
+    node = drawing_node(tmp_path)
+    reference = 'data:image/png;base64,' + 'A' * 120
+    node._await_snapshot = lambda identifier: reference
+    response = Mock(is_error=False)
+    response.json.return_value = tool_response([
+        {'kind': 'ellipse', 'x': 100, 'y': 100, 'width': 60, 'height': 60}])
+    request = _mock_stream(monkeypatch, response)
+    node._draw('Draw this photo', 'photo', {'objects': [], 'mode': 'reference', 'reference': reference})
+    events = [call.args[0] for call in node._publish.call_args_list]
+    assert any(event['type'] == 'canvas_reference' and event['src'] == reference for event in events)
+    assert not any('MOSS' in str(event.get('content', '')) for event in events)
+    assert events[-1]['type'] == 'canvas_done'
+    messages = request.call_args_list[0].kwargs['json']['messages']
+    assert any(isinstance(message['content'], list)
+               and any(part.get('image_url', {}).get('url') == reference for part in message['content'])
+               for message in messages)
+
+
+def test_unusable_reference_upload_is_rejected_before_drawing(tmp_path):
+    node = drawing_node(tmp_path)
+    node._draw('Draw this', 'bad-ref', {'objects': [], 'mode': 'reference',
+                                        'reference': 'data:image/svg+xml,<svg/>'})
+    error = node._publish.call_args.args[0]
+    assert error['type'] == 'canvas_error'
+    assert 'PNG or JPEG' in error['content']
 
 
 def test_more_passes_are_bounded_and_finish_as_an_editable_draft(tmp_path, monkeypatch):

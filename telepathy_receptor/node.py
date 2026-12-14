@@ -75,6 +75,11 @@ def _clean_snapshot(value) -> str | None:
     return value
 
 
+def _clean_reference(value) -> str | None:
+    """Accept only a bounded PNG/JPEG study image chosen by the user."""
+    return _clean_snapshot(value)
+
+
 def _draft_needs_refinement(actions, note="") -> bool:
     """Reject obviously incomplete art even when the model claims it is done."""
     if re.search(r"\b(wait|start(?:ing)? over|need to correct|too many points|unfinished|could(?:n't| not)|cannot)\b",
@@ -382,19 +387,28 @@ class TelepathyReceptor(Node):
             mode = canvas.get('mode', 'draw')
             if mode not in ('draw', 'svg', 'reference', 'image'):
                 raise ValueError('Choose draw, SVG vector, reference, or image mode')
-            if mode in ('reference', 'image') and not self._paint_available():
+            supplied_reference = _clean_reference(canvas.get('reference'))
+            if canvas.get('reference') is not None and supplied_reference is None:
+                raise ValueError('Choose a PNG or JPEG reference image smaller than 1.5 MB.')
+            if mode == 'image' and not self._paint_available():
                 raise ValueError('MOSS is unavailable. Install its engine and weights, or choose Draw with tools.')
+            if mode == 'reference' and not supplied_reference and not self._paint_available():
+                raise ValueError('MOSS is unavailable. Upload your own reference image or choose Draw with tools.')
             reference = None
             if mode == 'reference':
                 if getattr(self, '_vision_ok', True) is False:
                     raise ValueError('Reference-guided drawing needs a vision-capable LLM endpoint.')
-                self._publish({'type': 'canvas_progress', 'identifier': identifier, 'content': 'Making a simple reference with MOSS…'})
-                started = perf_counter()
-                png = self._paint.generate('Simple drawing study reference, clear silhouette, limited harmonious palette, '
-                                           'plain background, coherent proportions, no words or captions. Subject: ' + text[:1400], 768, 512)
-                reference = 'data:image/png;base64,' + base64.b64encode(png).decode('ascii')
-                deadline += perf_counter() - started
-                self._publish({'type': 'canvas_reference', 'identifier': identifier, 'src': reference})
+                if supplied_reference:
+                    reference = supplied_reference
+                    self._publish({'type': 'canvas_reference', 'identifier': identifier, 'src': reference})
+                else:
+                    self._publish({'type': 'canvas_progress', 'identifier': identifier, 'content': 'Making a simple reference with MOSS…'})
+                    started = perf_counter()
+                    png = self._paint.generate('Simple drawing study reference, clear silhouette, limited harmonious palette, '
+                                               'plain background, coherent proportions, no words or captions. Subject: ' + text[:1400], 768, 512)
+                    reference = 'data:image/png;base64,' + base64.b64encode(png).decode('ascii')
+                    deadline += perf_counter() - started
+                    self._publish({'type': 'canvas_reference', 'identifier': identifier, 'src': reference})
                 wants_vision = True
             paints_on = mode == 'image'
             instructions = DRAW_INSTRUCTIONS + ("\n" + PAINT_INSTRUCTIONS if paints_on else
@@ -464,7 +478,8 @@ class TelepathyReceptor(Node):
                 note, more, deferred = self._drawing_pass(
                     messages, identifier, prepared, deadline, pass_action_limits[pass_index],
                     allow_canvas_text=allow_canvas_text, allow_paints=paints_on,
-                    paint_budget=paints_left, require_vision=reference is not None)
+                    paint_budget=paints_left, require_vision=reference is not None,
+                    canvas_ids=[obj.get('id') for obj in objects if obj.get('id')])
                 # Preserve action order. Once the model requests a painting, later
                 # overlays and edits wait for its bitmap instead of hiding beneath it.
                 painting_started = perf_counter()
@@ -517,7 +532,8 @@ class TelepathyReceptor(Node):
             self._publish({"type": "canvas_error", "identifier": identifier, "content": detail})
 
     def _drawing_pass(self, messages, identifier, prepared, deadline, action_limit,
-                      allow_canvas_text=True, allow_paints=False, paint_budget=2, require_vision=False):
+                      allow_canvas_text=True, allow_paints=False, paint_budget=2, require_vision=False,
+                      canvas_ids=()):
         """Only publish complete, validated actions; never replay a truncated JSON suffix."""
         schema = build_draw_schema(action_limit, allow_paints=allow_paints and paint_budget > 0)
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
@@ -546,7 +562,12 @@ class TelepathyReceptor(Node):
                           if action.get('kind') not in ('text', 'letter')]
             if not allow_paints:
                 unseen = [action for action in unseen if action.get('kind') != 'image']
-            batch = validate_actions(repair_model_actions(unseen)) if unseen else []
+            # Ids already in play: finished canvas objects plus actions published
+            # earlier in this request. New shapes must not reuse them, or replay
+            # on the page stops with "Object ID already exists".
+            taken_ids = [*canvas_ids, *(action.get('id') for action in prepared if action.get('id'))]
+            batch = validate_actions(repair_model_actions(unseen, existing_ids=taken_ids),
+                                     existing_ids=taken_ids) if unseen else []
             for action in batch:
                 if len(action.get("points", [])) > 31:
                     raise ValueError("Use compact curves of at most 31 points per pass.")
