@@ -14,6 +14,7 @@ from uuid import uuid4
 import httpx
 import rclpy
 from canvas.svg import Renderer as CanvasScene
+from canvas.palette import ensure_paint
 from agi_interactive import ConversationEngine
 from aiva_cryptic_signal_core import CrypticSignalCore
 from cryptic_signal_core.msg import TelepathicSignal
@@ -439,6 +440,9 @@ class TelepathyReceptor(Node):
                 text, flags=re.IGNORECASE))
             more = False
             paints_left = 2
+            # Keep the measured per-pass caps: giving Qwen4 larger passes
+            # (24/24/20/16) made it flail for more style edits, lowered the
+            # structural score (6.25 vs 7.5) and doubled wall time.
             pass_action_limits = (16, 10, 8, 6)
             for pass_index in range(len(pass_action_limits)):
                 if perf_counter() >= deadline:
@@ -479,7 +483,8 @@ class TelepathyReceptor(Node):
                     messages, identifier, prepared, deadline, pass_action_limits[pass_index],
                     allow_canvas_text=allow_canvas_text, allow_paints=paints_on,
                     paint_budget=paints_left, require_vision=reference is not None,
-                    canvas_ids=[obj.get('id') for obj in objects if obj.get('id')])
+                    canvas_ids=[obj.get('id') for obj in objects if obj.get('id')],
+                    theme=str(canvas.get('theme') or 'dark'))
                 # Preserve action order. Once the model requests a painting, later
                 # overlays and edits wait for its bitmap instead of hiding beneath it.
                 painting_started = perf_counter()
@@ -533,9 +538,14 @@ class TelepathyReceptor(Node):
 
     def _drawing_pass(self, messages, identifier, prepared, deadline, action_limit,
                       allow_canvas_text=True, allow_paints=False, paint_budget=2, require_vision=False,
-                      canvas_ids=()):
+                      canvas_ids=(), theme='dark'):
         """Only publish complete, validated actions; never replay a truncated JSON suffix."""
-        schema = build_draw_schema(action_limit, allow_paints=allow_paints and paint_budget > 0)
+        # Strict geometry keeps reasoning models (Qwen4) out of the loose-schema
+        # repetition loop that truncates at max_tokens. It requires explicit
+        # id/fill/stroke decisions; it does not restrict curves, paths, gradients
+        # or opacity, so painterly drawing stays available.
+        schema = build_draw_schema(action_limit, allow_paints=allow_paints and paint_budget > 0,
+                                   strict_geometry=True)
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         has_images = any(isinstance(message.get("content"), list) for message in messages)
         retry_without_vision = False
@@ -568,6 +578,12 @@ class TelepathyReceptor(Node):
             taken_ids = [*canvas_ids, *(action.get('id') for action in prepared if action.get('id'))]
             batch = validate_actions(repair_model_actions(unseen, existing_ids=taken_ids),
                                      existing_ids=taken_ids) if unseen else []
+            if batch:
+                # The browser Canvas does not run the SVG/PNG renderer's
+                # ensure_paint step. Fill omitted paint here so every published
+                # shape gets a theme colour instead of the browser's flat
+                # #c75b4b fallback.
+                batch = ensure_paint(batch, theme=theme)
             for action in batch:
                 if len(action.get("points", [])) > 31:
                     raise ValueError("Use compact curves of at most 31 points per pass.")
