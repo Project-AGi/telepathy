@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from unittest.mock import Mock
 
 import pytest
+from canvas.engine import MAX_ACTIONS
 
 from telepathy_receptor.drawing import (
     validate_actions, canvas_context, drawing_history, drawing_summary,
@@ -62,7 +63,7 @@ def test_letter_format_survives_validation_for_playback_and_later_editing():
     letter = {'kind': 'letter', 'id': 'note', 'text': 'Dear friend,\n\nHello!\n\nAIVA',
               'x': 270, 'y': 20, 'width': 460, 'height': 610, 'size': 16,
               'margin': 40, 'line_height': 1.5, 'align': 'left'}
-    assert validate_actions([letter])[0] == {**letter, 'fill': False}
+    assert validate_actions([letter])[0] == {**letter, 'fill': False, 'layer': 'shapes'}
     bounded = validate_actions([{'kind': 'letter', 'margin': 1000, 'line_height': 0}])[0]
     assert bounded['margin'] == 100
     assert bounded['line_height'] == 1
@@ -72,9 +73,9 @@ def test_paint_attributes_and_partial_style_survive_round_trip():
     paint = {'kind': 'polygon', 'points': [[10, 10], [70, 30], [40, 80]],
              'color': '#b84a56', 'fill_color': '#ed8060', 'gradient_color': '#f4c56a',
              'gradient': 'radial', 'opacity': 0.3, 'brush': 'soft', 'fill': True, 'stroke': False}
-    assert validate_actions([paint])[0] == paint
+    assert validate_actions([paint])[0] == {**paint, 'id': 'obj-1', 'layer': 'shapes'}
     assert validate_actions([{'kind': 'style', 'id': 'petal', 'opacity': 0.5}])[0] == {
-        'kind': 'style', 'id': 'petal', 'opacity': 0.5}
+        'kind': 'style', 'id': 'petal', 'opacity': 0.5, 'layer': 'shapes'}
 
 
 @pytest.mark.parametrize('actions', [
@@ -82,7 +83,7 @@ def test_paint_attributes_and_partial_style_survive_round_trip():
     [{'kind': 'path', 'points': [[float('nan'), 20]]}],
     [{'kind': 'text', 'color': 'url(bad)'}],
     [{'kind': 'text', 'text': 'x' * 2001}],
-    [{'kind': 'clear'}] * 101,
+    [{'kind': 'clear'}] * (MAX_ACTIONS + 1),
     [{'kind': 'letter', 'align': 'justify'}],
     [{'kind': 'letter', 'line_height': float('inf')}],
     [{'kind': 'letter', 'margin': True}],
@@ -266,9 +267,9 @@ def test_cubic_paint_and_multistop_gradient_survive_validation():
                            {'offset': 0.4, 'color': '#648c55'},
                            {'offset': 1, 'color': '#234f4a'}],
     }
-    assert validate_actions([artwork])[0] == artwork
+    assert validate_actions([artwork])[0] == {**artwork, 'layer': 'shapes'}
     assert validate_actions([{'kind': 'style', 'id': 'title', 'font': 'serif'}])[0] == {
-        'kind': 'style', 'id': 'title', 'font': 'serif'}
+        'kind': 'style', 'id': 'title', 'font': 'serif', 'layer': 'shapes'}
 
 
 @pytest.mark.parametrize('action', [
